@@ -1,7 +1,7 @@
 """Multi-symbol market scanner — showcases user-defined TOOLS and parallel subagents.
 
 The agent is given three Python tools (`fetch_ohlc`, `sma`, `rsi`) that it can
-call directly inside its Pyodide REPL — no source is shown, only their
+call directly inside its REPL — no source is shown, only their
 signatures and docstrings. The prompt requires the agent to fan out 5 parallel
 subagent calls (one per symbol), explicitly handing the tools down to each
 child so they can run the same analysis. The root then aggregates the verdicts.

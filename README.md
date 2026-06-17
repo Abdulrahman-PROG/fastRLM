@@ -1,31 +1,32 @@
 # fast-rlm
 
 [![PyPI](https://img.shields.io/pypi/v/fast-rlm)](https://pypi.org/project/fast-rlm/)
-[![GitHub](https://img.shields.io/github/stars/avbiswas/fast-rlm)](https://github.com/avbiswas/fast-rlm)
-[![Docs](https://img.shields.io/badge/docs-avbiswas.github.io%2Ffast--rlm-blue)](https://avbiswas.github.io/fast-rlm/)
 
-A minimal implementation of Recursive Language Models (RLMs) using Deno and Pyodide.
+**Pure-Python Recursive Language Models.** An agent that solves hard problems by writing and running its own code — and spawning parallel sub-agents when the work is too large for one model call.
 
-[GitHub](https://github.com/avbiswas/fast-rlm) | [Documentation](https://avbiswas.github.io/fast-rlm/) | [PyPI](https://pypi.org/project/fast-rlm/)
-
-> **Watch the full video on YouTube**
-> **[RLM Tutorial](https://youtu.be/nxaVvvrezbY)**
-
-## What are RLMs
-
-RLMs are an inference technique where an LLM interacts with arbitrarily long prompts through an external REPL. The LLM can write code to explore, decompose, and transform the prompt. It can recursively invoke sub-agents to complete smaller subtasks. Crucially, sub-agent responses are not automatically loaded into the parent agent's context — they are returned as symbols or variables inside the parent's REPL.
-
-## Support
-
-If you find this helpful, consider supporting on Patreon — it hosts all code, projects, slides, and write-ups from the YouTube channel.
-
-[<img src="https://c5.patreon.com/external/logo/become_a_patron_button.png" alt="Become a Patron!" width="200">](https://www.patreon.com/NeuralBreakdownwithAVB)
+No Deno. No Node. No WebAssembly. Just Python.
 
 ---
 
-## Demo
+## How it works
 
-<video src="https://github.com/user-attachments/assets/fcaeab69-e384-4b26-8d6a-b71c1464e7f2" controls width="100%"></video>
+A normal LLM call has one shot: read the prompt, write an answer. An RLM has a **REPL loop**:
+
+```
+LLM writes code → code runs → output fed back → LLM writes more code → ...
+```
+
+This lets it handle inputs that are too large for any context window (it reads data programmatically, in chunks), and solve problems that require many steps (it can iterate, assert, retry).
+
+When a task is too large even for one agent, the agent calls **`llm_query()`** to spawn a child agent. Children run in parallel, return typed values back into the parent's REPL, and never bloat the parent's context. This recursion is the "R" in RLM.
+
+```
+root agent
+├── writes code, reads data, splits work
+├── spawns child A  ──► solves piece A, returns value
+├── spawns child B  ──► solves piece B, returns value
+└── aggregates A + B, calls FINAL(result)
+```
 
 ---
 
@@ -35,372 +36,383 @@ If you find this helpful, consider supporting on Patreon — it hosts all code, 
 pip install fast-rlm
 ```
 
-### Requirements
+**Python 3.10+ only. No other runtime required.**
 
-- Python 3.10+
-- [Deno](https://deno.land/) 2+
-  - macOS/Linux: `curl -fsSL https://deno.land/install.sh | sh`
-  - Windows (npm): `npm install -g deno`
-- (Optional) [Bun](https://bun.sh/) — only needed for the TUI log viewer
+Optional dependencies:
+```bash
+pip install fast-rlm[mcp]   # MCP server support
+pip install pydantic         # for Pydantic output schemas
+```
 
-### Environment Variables
-
-Set your LLM API key before running:
+### API key
 
 ```bash
-export RLM_MODEL_API_KEY=sk-or-...
+export RLM_MODEL_API_KEY="sk-or-..."
 ```
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `RLM_MODEL_API_KEY` | API key for your LLM provider | — |
-| `RLM_MODEL_BASE_URL` | OpenAI-compatible base URL | `https://openrouter.ai/api/v1` |
-| `GOOGLE_CLOUD_PROJECT` | GCP project ID (Vertex AI only) | — |
-| `GOOGLE_CLOUD_LOCATION` | GCP region (Vertex AI only) | `us-central1` |
+By default fast-rlm routes through [OpenRouter](https://openrouter.ai), which gives you access to hundreds of models with one key. To use any other OpenAI-compatible endpoint:
 
-By default, fast-rlm uses [OpenRouter](https://openrouter.ai). You can point it at any OpenAI-compatible API by setting `RLM_MODEL_BASE_URL`.
-
-### Vertex AI (Google Gemini)
-
-Use Gemini models via Vertex AI with IAM-based auth (no API key needed):
-
-```python
-import fast_rlm
-
-config = fast_rlm.RLMConfig()
-config.primary_agent = "vertex/google/gemini-2.5-flash"
-config.sub_agent = "vertex/google/gemini-2.5-flash"
-
-result = fast_rlm.run("Count the r's in 50 fruits", config=config, vertex=True)
+```bash
+export RLM_MODEL_BASE_URL="https://your-provider/v1"
 ```
-
-Auth uses Application Default Credentials. Either run `gcloud auth application-default login` or set `GOOGLE_APPLICATION_CREDENTIALS` to a service account key path.
 
 ---
 
-## Quick Start
-
-![Quickstart](docs/images/quickstart.jpeg)
+## Quickstart
 
 ```python
 import fast_rlm
 
-result = fast_rlm.run("Generate 50 fruits and count number of r")
-print(result["results"])
-print(result["usage"])
+result = fast_rlm.run("Generate 50 fruit names and count how many contain the letter r.")
+
+print(result["results"])   # the agent's final answer
+print(result["usage"])     # tokens and cost
+print(result["log_file"])  # path to the JSONL trace
 ```
 
-## Arbitrarily Long Context
+The agent will write Python in a loop until it calls `FINAL(answer)`. That value becomes `result["results"]`.
 
-The key idea behind RLMs is that the prompt can be arbitrarily long — far beyond any model's context window. The agent explores it programmatically through the REPL rather than trying to fit it all into a single call.
+---
+
+## The REPL
+
+Inside the agent's Python environment, two things are always available:
+
+**`FINAL(value)`** — call this to end the agent and return a result. The agent can call it at any step.
+
+**`llm_query(context, schema=None, *, tools=None, mcp=None)`** — spawn a child agent. Returns an awaitable. The child gets its own fresh REPL, runs independently, and its result comes back as a Python value.
+
+```python
+# inside the agent's REPL code:
+
+# spawn one child
+names = await llm_query("List 50 fruit names. Return a Python list of strings.")
+
+# spawn many children in parallel
+counts = await batch_llm_query(
+    llm_query(f"Count the letter r in: {names[:25]}"),
+    llm_query(f"Count the letter r in: {names[25:]}"),
+)
+
+total = counts[0] + counts[1]
+FINAL(total)
+```
+
+`batch_llm_query()` is the parallel fan-out primitive — use it instead of `asyncio.gather` for `llm_query` calls (the engine enforces this).
+
+---
+
+## Arbitrarily large inputs
+
+The classic use case: a document too large for any context window.
 
 ```python
 import fast_rlm
 
-transcripts = open("lex_fridman_all_transcripts.txt").read()  # millions of tokens
+# This could be millions of tokens — no manual chunking needed.
+transcripts = open("all_podcasts.txt").read()
 
 result = fast_rlm.run(
-    "Here are the transcripts of all Lex Fridman podcasts. "
-    "Summarize what the first 5 Machine Learning guests had to say about AGI.\n\n"
+    "Here are all podcast transcripts. "
+    "Find every mention of AGI and summarize the five most interesting ones.\n\n"
     + transcripts
 )
 print(result["results"])
 ```
 
-The agent will write code to search, filter, and chunk the transcripts on its own — no manual splitting required.
+The agent will write code to search, filter, and chunk on its own.
 
-## Structured Input & Output
+---
 
-Instead of squeezing your data into a string, you can pass a `dict` as the query and ask for a typed result back via `output_schema`. The agent receives the dict as a real Python `dict` (no parsing on its first turn), and its `FINAL` value is validated against the schema before being returned.
+## Structured output
+
+Pass `output_schema` to enforce the exact shape of the agent's final answer. If the agent's `FINAL()` value doesn't match, it sees the validation errors and retries automatically within its step budget.
 
 ```python
 import fast_rlm
 from pydantic import BaseModel
 
-class Verdict(BaseModel):
+class MovieVerdict(BaseModel):
     movie: str
     average_score: float
     consensus: str
 
 result = fast_rlm.run(
     {
-        "task": "Aggregate the reviews into a single verdict.",
+        "task": "Aggregate these reviews into a verdict.",
         "movie": "The Trail of Pixels",
         "reviews": [
-            {"name": "Asha", "score": 8, "text": "Tight pacing..."},
-            {"name": "Bo",   "score": 6, "text": "Beautiful but thin..."},
-            {"name": "Cy",   "score": 9, "text": "Instant favorite..."},
+            {"name": "Asha",  "score": 8, "text": "Tight pacing, great score."},
+            {"name": "Bo",    "score": 6, "text": "Beautiful but plot is thin."},
+            {"name": "Cyrus", "score": 9, "text": "An instant favorite."},
         ],
     },
-    output_schema=Verdict,
+    output_schema=MovieVerdict,
 )
 
-verdict = Verdict.model_validate(result["results"])
+# result["results"] is a plain dict — Pydantic can re-parse it
+verdict = MovieVerdict.model_validate(result["results"])
+print(verdict.consensus)
 ```
 
-**Structured input.** When `query` is a `dict`, the agent's initial probe prints a flat top-level schema (keys + type + length + truncated preview) so it can index `context["reviews"]` directly instead of stringifying.
+`output_schema` accepts:
 
-**Structured output.** `output_schema` accepts:
-
-| Form | Example |
+| What you pass | Example |
 |---|---|
-| Pydantic model class | `output_schema=MyModel` |
-| Pydantic generic | `output_schema=list[MyModel]` |
-| Python primitive | `output_schema=int` (also `str`, `float`, `bool`, `list`, `dict`) |
+| Pydantic model | `output_schema=MovieVerdict` |
+| Pydantic generic | `output_schema=list[MovieVerdict]` |
+| Python primitive | `output_schema=int` |
 | Raw JSON Schema dict | `output_schema={"type": "array", "items": {"type": "string"}}` |
 
-The schema is shown to the agent at step 0 (`Required output schema for FINAL (JSON Schema):`). After every `FINAL(...)` call the value is validated; on failure the agent receives the schema and the specific validation errors (path + message) and may retry within its remaining call budget. Pydantic is an *optional* dependency — only required if you pass a Pydantic class or generic.
+When the query is a `dict`, the agent's first step shows a structured probe (keys + types + previews) instead of a raw string dump — so it can index `context["reviews"]` directly.
 
-**Schemas for subagents.** Inside the REPL the agent can require a subagent's output shape by passing a JSON Schema dict as the second argument to `llm_query`:
-
-```repl
-schema = {"type": "array", "items": {"type": "string"}}
-fruits = await llm_query("Generate 25 fruit names.", schema)
-```
-
-The child subagent enforces the schema the same way. See [`examples/structured_io.py`](examples/structured_io.py) and [`examples/parallel_r_count.py`](examples/parallel_r_count.py) for end-to-end demos.
+---
 
 ## Tools
 
-Inside the REPL the agent has two built-in tools and may also receive user-defined tools as ordinary Python functions. There is no separate tool-calling API — tools are just callables in the REPL namespace.
-
-Pass Python functions to `fast_rlm.run(..., tools=[my_fn])` and they will be pre-loaded into the root agent's REPL. The RLM is shown the function name, input names, and docstring as description. They are not shown the full internal code of the tool (although they can choose to inspect it if the task requires them to). The agent calls them like any normal function inside the REPL.
+Give the agent Python functions it can call inside its REPL. The agent sees the name, signature, and docstring — not the body. It calls them like normal functions.
 
 ```python
-def filter_short(items: list[str], max_len: int = 20) -> list[str]:
-    """Return only items shorter than max_len."""
-    return [x for x in items if len(x) < max_len]
-
-result = fast_rlm.run("Pick the short titles from the list.", tools=[filter_short])
-```
-
-Two rules apply to any tool that may be handed to a sub-agent:
-
-- **Sub-agents do NOT inherit tools automatically.** To give a child a tool, the main agent must pass it explicitly in the REPL: `await llm_query("...", tools=[filter_short])`.
-- **Tools must be self-contained.** Do imports *inside* the function body and don't close over REPL-level variables - the child runs in a fresh REPL where outer state does not exist.
-
-The agent can also `def` new functions inside the REPL at any time and pass them down the same way.
-
-Currently all tools are expected to be Python functions. These functions are available inside the REPL. They are NOT available when the LLM produces code or generates reasoning steps.
-
-## Passing environment variables inside the REPL
-
-Tools often need credentials or configuration (API keys, base URLs, account IDs). Pass them through the `env_variables` kwarg on `fast_rlm.run(...)`:
-
-
-```python
-import os
 import fast_rlm
 
+def get_stock_price(ticker: str) -> float:
+    """Return the current price of a stock by ticker symbol."""
+    import urllib.request, json
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+    data = json.loads(urllib.request.urlopen(url).read())
+    return data["chart"]["result"][0]["meta"]["regularMarketPrice"]
+
+result = fast_rlm.run(
+    "Compare the current price of AAPL, MSFT, and GOOGL. Which is highest?",
+    tools=[get_stock_price],
+)
+print(result["results"])
+```
+
+**Two rules for tools:**
+
+1. **Sub-agents don't inherit tools automatically.** The agent must pass them down explicitly in REPL code: `await llm_query("...", tools=[get_stock_price])`.
+2. **Tools must be self-contained.** Put imports inside the function body. Don't close over REPL variables — each child runs in a fresh namespace where those don't exist.
+
+**Async tools work too:**
+
+```python
+async def fetch_page(url: str) -> str:
+    """Fetch a webpage and return its text content."""
+    import httpx
+    async with httpx.AsyncClient() as client:
+        r = await client.get(url, timeout=10)
+        return r.text
+```
+
+The agent calls async tools with `await fetch_page(url)`. The engine handles the event loop.
+
+---
+
+## Hiding credentials with `env_variables`
+
+Tools often need API keys. Pass them through `env_variables` — they are injected into `os.environ` for every agent step and **never appear in the model's context or logs**.
+
+```python
+import os, fast_rlm
+
 def search_web(query: str, top_k: int = 5) -> list[dict]:
-    """Search the web via Tavily and return the top results."""
+    """Search the web via Exa and return the top results."""
     import os, urllib.request, json
+    payload = json.dumps({"query": query, "numResults": top_k}).encode()
     req = urllib.request.Request(
-        "https://api.tavily.com/search",
-        data=json.dumps({"query": query, "max_results": top_k}).encode(),
+        "https://api.exa.ai/search",
+        data=payload,
         headers={
-            "Authorization": f"Bearer {os.environ['TAVILY_API_KEY']}",
+            "x-api-key": os.environ["EXA_API_KEY"],
             "Content-Type": "application/json",
         },
     )
     return json.loads(urllib.request.urlopen(req).read())["results"]
 
 result = fast_rlm.run(
-    "Find three recent papers on recursive language models.",
+    "Find three recent papers on long-context language models and summarize each.",
     tools=[search_web],
-    env_variables={"TAVILY_API_KEY": os.environ["TAVILY_API_KEY"]},
+    env_variables={"EXA_API_KEY": os.environ["EXA_API_KEY"]},
 )
 ```
 
-Behavior:
+The key is never printed, logged, or passed to the model. The tool reads it with `os.environ["EXA_API_KEY"]` at call time.
 
-- `env_variables` must be a `dict[str, str]`.
-- Each entry is injected into `os.environ` inside **every** Pyodide REPL spawned by the run — the root agent and all sub-agents.
-- They are **not** set on the host Deno process and never appear in prompts, logs, or model context. The model only ever sees a tool's signature + docstring, so the key stays hidden as long as your tool doesn't print or return it.
-- Tools read them with the normal `os.environ["..."]` (do the `import os` inside the tool body — see the self-containment rule above).
-
+---
 
 ## MCP servers
 
-fast-rlm can connect to [Model Context Protocol](https://modelcontextprotocol.io) servers and expose their tools and resources inside the REPL. The agent calls them with `await mcp_call(server, tool, **kwargs)` and reads resources with `await mcp_read_resource(uri)` — just like any other REPL function.
-
-**Nothing extra to install for fast-rlm.** MCP support is optional and lazy: the MCP client lives in the Deno engine, and Deno auto-downloads it on first use. There is *no* `pip install fast-rlm[mcp]` — runs that don't use MCP never load it. You only install the **MCP servers** you actually want to connect to (each per its own docs).
-
-Pass servers to `run(..., mcp_servers={...})`, keyed by name. Transport is chosen by the config shape:
+Connect any [Model Context Protocol](https://modelcontextprotocol.io) server and its tools appear in the agent's REPL automatically. Requires `pip install fast-rlm[mcp]`.
 
 ```python
 import fast_rlm
 
 result = fast_rlm.run(
-    "Read /data/report.md and summarize it in three bullets.",
+    "Summarize the file /data/report.md in three bullet points.",
     mcp_servers={
-        # stdio: fast-rlm SPAWNS the server (and kills it on exit) — you don't run it.
-        "fs":   {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"]},
-        # http: the server must already be running; you point at its URL.
-        "web":  {"url": "http://localhost:3333/mcp", "headers": {"Authorization": "Bearer ..."}},
+        # stdio: fast-rlm spawns this process for you and kills it on exit
+        "fs": {
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"],
+        },
+        # http: the server must already be running at this URL
+        "metrics": {
+            "url": "http://localhost:3333/mcp",
+            "headers": {"Authorization": "Bearer my-token"},
+        },
     },
 )
 ```
 
-Install a server the usual way before pointing fast-rlm at it, e.g.:
+Inside the REPL the agent gets:
 
-```bash
-# stdio servers are launched on demand via their command (npx/uvx/node/...)
-npx -y @modelcontextprotocol/server-filesystem /data    # Node-based
-uvx mcp-server-fetch                                     # Python-based
+```python
+# discovery
+tools    = mcp_list_tools("fs")
+schema   = mcp_tool_schema("fs.read_file")
+resources = mcp_list_resources()
+
+# calling
+content  = await mcp_call("fs", "read_file", path="/data/report.md")
+text     = await mcp_read_resource("file:///data/notes.txt", server="fs")
 ```
 
-| Config key | Transport | Who runs the server? | Notes |
-|---|---|---|---|
-| `command` (+ `args`, `cwd`, `env`) | stdio | fast-rlm spawns it | grants Deno `--allow-run`; **a shell/filesystem server is full host access, not sandboxed** |
-| `url` (+ `headers`) | HTTP | you (must be listening) | |
+| Config key | Transport | Who runs the server? |
+|---|---|---|
+| `command` + `args` | stdio | fast-rlm spawns it |
+| `url` | HTTP | you (must be running) |
 
-Inside the REPL the agent gets a small, lazy discovery API (the step-0 probe only shows counts, never full schemas):
-
-- `mcp_list_tools(server=None)` / `mcp_tool_schema("server.tool")` / `await mcp_call(server, tool, **kwargs)`
-- `mcp_list_resources()` / `mcp_list_resource_templates()` / `await mcp_read_resource(uri, server=None)`
-
+---
 
 ## Configuration
 
 ```python
-from fast_rlm import run, RLMConfig
+import fast_rlm
 
-config = RLMConfig.default()
-config.primary_agent = "minimax/minimax-m2.5"
-config.sub_agent = "minimax/minimax-m2.5"
-config.max_depth = 5
-config.max_money_spent = 2.0
+config = fast_rlm.RLMConfig()
+config.primary_agent         = "minimax/minimax-m2.5"  # model for the root agent
+config.sub_agent             = "minimax/minimax-m2.5"  # model for all children
+config.max_depth             = 3                        # max levels of recursion
+config.max_calls_per_subagent = 20                      # max LLM calls per agent
+config.max_money_spent       = 0.50                     # hard USD budget cap
+config.max_completion_tokens = 50_000                   # total token budget
+config.max_prompt_tokens     = 200_000                  # total prompt token budget
 
-result = run(
-    "Count the r's in 50 fruit names",
-    prefix="r_count",
-    config=config,
+result = fast_rlm.run("...", config=config)
+```
+
+You can also pass a plain dict:
+
+```python
+result = fast_rlm.run("...", config={"primary_agent": "openai/gpt-4o", "max_depth": 2})
+```
+
+All fields and their defaults:
+
+| Field | Default | Description |
+|---|---|---|
+| `primary_agent` | `z-ai/glm-5` | Model for the root (depth 0) agent |
+| `sub_agent` | `minimax/minimax-m2.5` | Model for all child agents |
+| `max_depth` | `3` | Maximum recursion depth |
+| `max_calls_per_subagent` | `20` | LLM calls allowed per agent before it times out |
+| `truncate_len` | `2000` | Characters of REPL output shown to the LLM per step |
+| `max_money_spent` | `0.2` | Hard USD cap across all agents in this run |
+| `max_completion_tokens` | `50000` | Total completion tokens across all agents |
+| `max_prompt_tokens` | `200000` | Total prompt tokens across all agents |
+| `api_max_retries` | `3` | Retries per LLM API call on failure |
+| `api_timeout_ms` | `600000` | Timeout per LLM API call in milliseconds |
+| `enable_tools` | `True` | Whether user-defined tools are available |
+| `enable_structured_io` | `True` | Whether `output_schema` is enforced |
+| `enable_compression_guard` | `True` | Whether the delegation compression check is active |
+
+### Compression guard
+
+When an agent calls `llm_query(child_context)` and `child_context` is ≥ 60% the size of the parent's own context, the engine pauses and asks the LLM: *"Is this a genuine delegation or are you passing your context unchanged?"* If the LLM says no, the call is rejected and the parent must compress first. This prevents runaway token costs from naively delegating huge contexts.
+
+---
+
+## `fast_rlm.run()` — full signature
+
+```python
+fast_rlm.run(
+    query,              # str or dict
+    prefix=None,        # str — log filename prefix
+    config=None,        # RLMConfig or dict of overrides
+    output_schema=None, # Pydantic class, Python type, or JSON Schema dict
+    tools=None,         # list of Python callables
+    env_variables=None, # dict[str, str] — injected into os.environ each step
+    mcp_servers=None,   # dict[str, dict] — MCP server configs
+    llm_kwargs=None,    # dict — extra params forwarded to every LLM API call
 )
 ```
 
-All config fields:
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `primary_agent` | `str` | `z-ai/glm-5` | Model for the root agent |
-| `sub_agent` | `str` | `minimax/minimax-m2.5` | Model for child subagents |
-| `max_depth` | `int` | `3` | Max recursive subagent depth |
-| `max_calls_per_subagent` | `int` | `20` | Max LLM calls per subagent |
-| `truncate_len` | `int` | `2000` | Output chars shown to the LLM per step |
-| `max_money_spent` | `float` | `1.0` | Hard budget cap in USD |
-| `max_completion_tokens` | `int` | `50000` | Max total completion tokens across all subagents |
-| `max_prompt_tokens` | `int` | `200000` | Max total prompt tokens across all subagents |
-
-## Best Practices & Troubleshooting
-
-- **Place your task at the top or bottom of the prompt** — the REPL restricts how much context the LLM sees, so don't bury the task in the middle.
-- **Mark structured data with backtick blocks** — wrap JSON, CSV, etc. in fenced code blocks and name the format in the prompt.
-- **Use strong coding models** — agents write and execute Python, so coding benchmarks matter. See [recommended models](https://avbiswas.github.io/fast-rlm/guide/configuration/#model-names).
-- **Inject domain docs when needed** — for obscure domains, add reference material and tell the agent how it's organized (e.g. with `##` headers).
-- **Check logs and start with strict limits** — review what the agent is doing before scaling up. Prompt changes usually help more than bigger budgets.
-
-For the full guide, see the [Best Practices & Troubleshooting](https://avbiswas.github.io/fast-rlm/guide/tips/) docs page.
-
-## Log Viewer
-
-![TUI Log Viewer](docs/images/tui.jpeg)
-
-Every run saves a `.jsonl` log file to `logs/`.
-
-```bash
-# Print stats (no extra dependencies)
-fast-rlm-log logs/run_xxx.jsonl
-
-# Interactive TUI viewer (requires bun)
-fast-rlm-log logs/run_xxx.jsonl --tui
+Returns:
+```python
+{
+    "results":  ...,          # the value passed to FINAL()
+    "usage": {
+        "prompt_tokens":     int,
+        "completion_tokens": int,
+        "total_tokens":      int,
+        "cached_tokens":     int,
+        "reasoning_tokens":  int,
+        "cost":              float | None,
+    },
+    "log_file": "logs/prefix_timestamp.jsonl",
+}
 ```
 
 ---
 
-## Development (from source)
+## Logs
 
-### 1. Install Deno
-
-Windows (npm):
-
-```powershell
-npm install -g deno
-```
-
-macOS / Linux:
+Every run writes a `.jsonl` file to `logs/`. Each line is one step: agent ID, depth, step number, code, output, usage, and timestamps.
 
 ```bash
-curl -fsSL https://deno.land/install.sh | sh
+# print a token/cost summary
+fast-rlm-log logs/my_run_xxx.jsonl --stats
+
+# print an agent timeline (shows parallelism, depth, duration)
+python scripts/agent_timeline.py logs/my_run_xxx.jsonl
 ```
 
-Then add Deno to your `PATH`:
+---
 
-```bash
-export DENO_INSTALL="$HOME/.deno"
-export PATH="$DENO_INSTALL/bin:$PATH"
-```
+## Examples
 
-### 2. Install Bun (for the log viewer)
+| File | What it demonstrates |
+|---|---|
+| [`examples/count_letters.py`](examples/count_letters.py) | Basic subagent delegation — generate data in one agent, process in another |
+| [`examples/parallel_r_count.py`](examples/parallel_r_count.py) | Explicit parallel fan-out with `batch_llm_query` |
+| [`examples/structured_io.py`](examples/structured_io.py) | Dict input + Pydantic output schema with auto-retry on validation failure |
+| [`examples/http_smoke_test.py`](examples/http_smoke_test.py) | Sync tool that makes HTTP requests |
+| [`examples/http_smoke_test_async.py`](examples/http_smoke_test_async.py) | Async tool with `httpx` |
+| [`examples/env_secret_vault.py`](examples/env_secret_vault.py) | Hiding credentials with `env_variables` |
+| [`examples/mcp_wikipedia_research.py`](examples/mcp_wikipedia_research.py) | Two MCP servers: fetch + filesystem |
+| [`examples/book_rec_with_exa.py`](examples/book_rec_with_exa.py) | Web search tool for live recommendations |
+| [`examples/tools_market_scanner.py`](examples/tools_market_scanner.py) | Multiple tools + parallel subagents |
+| [`examples/podcast.py`](examples/podcast.py) | Long audio transcript processing |
+| [`examples/vertex_ai.py`](examples/vertex_ai.py) | Using a Vertex AI endpoint via `RLM_MODEL_BASE_URL` |
 
-```bash
-curl -fsSL https://bun.sh/install | bash
-cd tui_log_viewer && bun install
-```
+---
 
-### 3. API Key Setup
+## Tips
 
-Set your key in `.env` or `.envrc`:
-
-```bash
-export RLM_MODEL_API_KEY=sk-or-...
-```
-
-### 4. Configuration
-
-Edit `rlm_config.yaml` at the project root:
-
-```yaml
-max_calls_per_subagent: 20
-max_depth: 3
-truncate_len: 2000
-primary_agent: "z-ai/glm-5"
-sub_agent: "minimax/minimax-m2.5"
-max_money_spent: 1.0
-max_completion_tokens: 50000
-max_prompt_tokens: 200000
-```
-
-### 5. Running
-
-```bash
-# Run the example
-deno task test_counting_r
-
-# Run the subagent directly
-echo "What is 2+2?" | deno task subagent
-
-# View logs
-./viewlog logs/<logfile>.jsonl
-```
-
-### 6. Benchmarks
-
-```bash
-uv sync --extra benchmarks
-uv run benchmarks/oolong_synth_benchmark.py
-uv run benchmarks/longbench_benchmark.py
-```
+- **Put the task at the top or bottom of the prompt.** The agent sees output truncated from the end, so don't bury the task in the middle of a large document.
+- **Use coding-strong models.** The agent writes Python — benchmarks like HumanEval and LiveCodeBench matter more than chat benchmarks here.
+- **Start with tight limits.** Set `max_money_spent=0.05` and `max_calls_per_subagent=10` while developing. Read the log to see what the agent is doing before scaling up.
+- **Label your structured data.** Wrap CSV/JSON/XML in fenced code blocks and name the format in the prompt. The agent treats the REPL like a notebook — clear comments and structure help.
+- **Make tools self-contained.** Import inside the function body. Don't close over outer variables. Every child agent gets a fresh namespace.
 
 ---
 
 ## Contributing
 
-- **Small PRs only** — keep changes focused and minimal. Large PRs will not be accepted.
-- **No LLM-generated slop** — AI-assisted code is fine, but bulk-generated boilerplate with no thought behind it will be rejected.
-- **Minor features welcome** — small, well-scoped PRs that add useful functionality will be considered.
-- **Large feature requests** — open an issue first to discuss the design before writing any code.
+- **Small, focused PRs only.** Large refactors will not be accepted.
+- **Open an issue first for new features.** Discuss the design before writing any code.
+- **No bulk-generated boilerplate.** AI-assisted code is fine. Unreviewed mass generation is not.
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

@@ -34,7 +34,7 @@ class CatFactVerdict(BaseModel):
 
 
 prompt = """
-You are testing whether ASYNC HTTP works inside your Pyodide REPL.
+You are testing whether ASYNC HTTP works inside your REPL.
 
 You have ONE tool pre-loaded — check the tool listing above for its async/sync
 marker. If it is marked [async — needs await], you MUST call it with `await`,

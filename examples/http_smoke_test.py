@@ -1,8 +1,8 @@
-"""HTTP smoke test — does `requests.get` work inside Pyodide via pyodide-http?
+"""HTTP smoke test — does `requests.get` work inside the agent REPL?
 
 The simplest possible RLM-shaped task that requires real network I/O. One tool,
 one question. If this runs end-to-end we know `requests` works in the REPL and
-we can build the movie recommender on top of the same pattern.
+we can build more complex tools on top of the same pattern.
 
 Endpoint: https://catfact.ninja/fact — free, no auth, returns JSON like
   {"fact": "Cats sleep 70% of their lives.", "length": 31}
@@ -20,13 +20,7 @@ from pydantic import BaseModel
 # --- The one tool we're testing ----------------------------------------------
 
 def get_cat_fact() -> dict:
-    """Fetch a random cat fact. Returns {"fact": str, "length": int}.
-
-    Uses `pyodide-http` to patch `requests` so the WASM Pyodide sandbox can
-    route the call through the host's `fetch`.
-    """
-    # import pyodide_http
-    # pyodide_http.patch_all()
+    """Fetch a random cat fact. Returns {"fact": str, "length": int}."""
     import requests
     r = requests.get("https://catfact.ninja/fact", timeout=10)
     r.raise_for_status()
@@ -42,7 +36,7 @@ class CatFactVerdict(BaseModel):
 
 
 prompt = """
-You are testing whether HTTP works inside your Pyodide REPL.
+You are testing whether HTTP works inside your REPL.
 
 You have ONE tool pre-loaded: `get_cat_fact()` — calling it returns a dict
 like {"fact": "...", "length": N} from a random cat-fact API.
@@ -57,9 +51,8 @@ Task:
          "all_facts_seen": [str, str, str, str, str]
        }
 
-If `get_cat_fact()` raises (network blocked, pyodide_http missing, etc.),
-report the exception text as `most_surprising_fact` and explain in
-`why_surprising` so we can debug.
+If `get_cat_fact()` raises (network error, etc.), report the exception text
+as `most_surprising_fact` and explain in `why_surprising` so we can debug.
 """
 
 

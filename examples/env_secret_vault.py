@@ -2,9 +2,8 @@
 
 A bundle of encrypted intel messages is handed to the agent. To read any of
 them it must call the `vault_decrypt` tool, which reads two credentials
-(`VAULT_KEY`, `VAULT_PEPPER`) from `os.environ`. Those env vars are injected
-**only inside Pyodide** via the `env_variables=` kwarg on `fast_rlm.run` — they
-never appear in the model's context and are never set on the host process.
+(`VAULT_KEY`, `VAULT_PEPPER`) from `os.environ`. Those env vars are injected via the `env_variables=` kwarg on `fast_rlm.run` —
+they never appear in the model's context.
 
 The agent is forced to fan out parallel subagents (each given the tool) to
 decrypt batches in parallel, then aggregate into a categorized report.

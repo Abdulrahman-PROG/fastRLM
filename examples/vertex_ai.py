@@ -1,23 +1,18 @@
-"""Demonstrates using fast-rlm with Vertex AI (Google Gemini) via ADC.
+"""Demonstrates using fast-rlm with Vertex AI (Google Gemini).
 
-Requirements:
-    - gcloud CLI authenticated: gcloud auth application-default login
-    - Environment variables:
-        GOOGLE_CLOUD_PROJECT  — your GCP project ID
-        GOOGLE_CLOUD_LOCATION — (optional, defaults to us-central1)
-    - OR: set GOOGLE_APPLICATION_CREDENTIALS to a service account key JSON path
+Point RLM_MODEL_BASE_URL at a Vertex AI OpenAI-compatible endpoint and set
+RLM_MODEL_API_KEY to a valid access token (or use a proxy that handles auth).
 
-No API key needed — authentication uses Application Default Credentials.
-
-Model names use the format: vertex/<publisher>/<model>
-Example: vertex/google/gemini-2.5-flash
+Example environment setup:
+    export RLM_MODEL_BASE_URL="https://us-central1-aiplatform.googleapis.com/v1beta1/projects/YOUR_PROJECT/locations/us-central1/endpoints/openapi"
+    export RLM_MODEL_API_KEY="$(gcloud auth print-access-token)"
 """
 
 import fast_rlm
 
 config = fast_rlm.RLMConfig()
-config.primary_agent = "vertex/google/gemini-2.5-flash"
-config.sub_agent = "vertex/google/gemini-2.5-flash"
+config.primary_agent = "google/gemini-2.5-flash"
+config.sub_agent = "google/gemini-2.5-flash"
 config.max_depth = 2
 config.max_calls_per_subagent = 10
 config.max_money_spent = 0.50
@@ -27,7 +22,6 @@ result = fast_rlm.run(
     "Return the count as your final answer.",
     config=config,
     prefix="vertex_ai",
-    vertex=True,
 )
 
 print("\n=== RESULT ===")
